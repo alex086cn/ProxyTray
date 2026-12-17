@@ -1,3 +1,14 @@
+﻿---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: 620a61115277f091df61c4abf7cecc3e_bcaa4505e71711f184bd52540072b1e8
+    ReservedCode1: xLeCUUDtdtgiZmfw7PgNgCUgOfAE54coFJo2dQmnYjn9y9cUiVuRQReJe+TLjYkmcLQStgG9sUei+Ddv36B8EuKC4cM+2UiqmGXOfd3nKgLCPulhNUGp9SEa8uUh45a8bqoi575UDjy2AX8svCIRgrr5Lp87I+yy+XSQb2X3ClRV1cvtpAYYrnNUV+o=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: 620a61115277f091df61c4abf7cecc3e_bcaa4505e71711f184bd52540072b1e8
+    ReservedCode2: xLeCUUDtdtgiZmfw7PgNgCUgOfAE54coFJo2dQmnYjn9y9cUiVuRQReJe+TLjYkmcLQStgG9sUei+Ddv36B8EuKC4cM+2UiqmGXOfd3nKgLCPulhNUGp9SEa8uUh45a8bqoi575UDjy2AX8svCIRgrr5Lp87I+yy+XSQb2X3ClRV1cvtpAYYrnNUV+o=
+---
+
 # ProxyTray · 代理开关
 
 > Windows 托盘栏一键开关系统代理的轻量工具。单文件、零依赖、Win7 及以上开箱即用。
@@ -11,7 +22,9 @@ ProxyTray 常驻系统托盘，通过一次点击切换 Windows 全局代理（`
 - **一键开关**：托盘菜单单击即写入 / 撤销系统代理，调用 `InternetSetOption` 立即生效，无需注销或重启。
 - **多线路切换**：可保存任意数量的代理线路（`名称 + 地址:端口`），子菜单一键切换，当前线路以绿点标记。
 - **状态一眼可辨**：托盘图标 32px 渐变圆徽章，绿色 = 已开启，红色加斜杠 = 已关闭，附带「已开启 / 已关闭 · 线路名」状态行。
-- **开机自启**：写入 `HKCU\...\CurrentVersion\Run`，菜单内可直接开关，状态实时回读注册表，不依赖内存缓存。
+- **开机自启默认断开**：写入 `HKCU\...\CurrentVersion\Run` 并附带 `--autostart` 参数，开机拉起时先把系统代理置为断开，不再沿用关机前的状态；菜单内可直接开关，状态实时回读注册表。
+- **状态真实校验**：每次写入后同时读回注册表与 WinINet 实际访问类型（`INTERNET_OPTION_PROXY`），确认系统是否真的生效，菜单状态行会标出「未生效 / 待系统生效」。
+- **局域网直连保护**：写代理前自动补齐绕过表 `localhost;127.*;10.*;172.16.*~172.31.*;192.168.*;<local>`，对应系统「本地地址不使用代理服务器」开关，避免局域网访问被代理拦截。
 - **单实例运行**：互斥体 `ProxyTray_v2_single_instance` 保证重复启动时只保留一个托盘图标。
 - **零依赖交付**：C# WinForms 单文件源码，`.NET Framework 4.0` 自带编译器即可构建，不打包任何第三方运行时。
 
@@ -54,7 +67,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 | 关闭代理 | 托盘图标右键 → 「关闭代理」。写入 `ProxyEnable=0`，保留 `ProxyServer` 便于下次开启 |
 | 切换线路 | 右键 → 「切换线路」子菜单，选中即切换；若代理处于开启状态会同时应用到系统 |
 | 新增 / 删除线路 | 子菜单 → 「代理设置...」，填写名称与 `地址:端口`；名称留空时自动使用地址 |
-| 开机自启 | 右键 → 「开机自启」，勾选即写入 Run 键，取消即删除 |
+| 开机自启 | 右键 → 「开机自启」，勾选即写入 Run 键（带 `--autostart` 参数），取消即删除；开机启动时代理自动为断开状态 |
 
 ### 配置与数据位置
 
@@ -62,7 +75,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 | --- | --- |
 | 线路列表 | `%LOCALAPPDATA%\ProxyTray\routes.txt`（每行 `名称|地址`） |
 | 当前线路 | `%LOCALAPPDATA%\ProxyTray\current.txt` |
-| 系统代理 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`（`ProxyEnable` / `ProxyServer`） |
+| 系统代理 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`（`ProxyEnable` / `ProxyServer` / `ProxyOverride`） |
 | 开机自启 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，值名 `ProxyTray` |
 
 ### 注意事项
@@ -95,8 +108,8 @@ ProxyTray/
 | --- | --- |
 | `Native` | `InternetSetOption` / `InternetQueryOption` 等 P/Invoke 声明 |
 | `Config` | 线路读写（`routes.txt` / `current.txt`）、当前线路维护 |
-| `Proxy` | 读写注册表代理开关，调用系统接口即时刷新 |
-| `AutoStart` | Run 键的写入、删除与真实状态回读 |
+| `Proxy` | 读写注册表代理开关，维护局域网绕过表，写入后校验系统实际生效状态 |
+| `AutoStart` | Run 键的写入、删除、真实状态回读与旧启动项参数补齐 |
 | `AddRouteForm` | 新增线路对话框 |
 | `SettingsForm` | 线路管理与排序 |
 | `TrayApp` | 托盘图标、右键菜单、状态绘制与单实例控制 |
@@ -121,6 +134,15 @@ A：菜单每次打开都会重新读取 Run 键真实值，显示的即为当�
 **Q：exe 图标不显示 / 变成白纸？**
 A：请确认构建时带上了 `/win32icon:assets\proxytray.ico` 参数（`build.ps1` 已包含）。替换 exe 后可执行 `ie4uinit.exe -show` 刷新图标缓存。
 
+**Q：为什么开机后代理是关闭的？**  
+A：这是设计行为。开机自启只保证托盘常驻，代理一律从断开状态起步，避免关机前的开启状态被静默恢复；需要联网时点一下「开启代理」即可。
+
+**Q：局域网 / 内网服务连不上了？**  
+A：程序写入代理时会自动补齐 `ProxyOverride` 绕过表（含 `192.168.*`、`10.*`、`172.16.*~172.31.*`、`<local>`），局域网地址直连不走代理。若你手工改过该表，重新开关一次代理即可恢复。
+
+**Q：状态行显示「未生效」怎么办？**  
+A：说明写入后读回校验没通过，通常是安全软件拦截注册表写入或权限受限；点「关闭代理」再点「开启代理」重试，仍失败请检查安全软件日志。
+
 ## 更新日志
 
 见 [CHANGELOG.md](CHANGELOG.md)。
@@ -128,3 +150,4 @@ A：请确认构建时带上了 `/win32icon:assets\proxytray.ico` 参数（`buil
 ## 许可证
 
 [MIT](LICENSE)
+*（内容由AI生成，仅供参考）*

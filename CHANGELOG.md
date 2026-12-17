@@ -1,6 +1,28 @@
+﻿---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: 620a61115277f091df61c4abf7cecc3e_bd89c477e71711f184bd52540072b1e8
+    ReservedCode1: +bGBqyCbFvHXd9scXU0TZvpKfA1oAY1Z+nOesIIYybbQc7Az3zRUJ1P877+Ex1WXyeFOrSbAIO0nX7NVigOwOJZazO0yvTMjsVKsYUnqLQwrheRPzKHPubIA8mVwWH/Mzdr5ixLh12TGoQ2+MM7X0+bw6EqYC9fFdiN/f12ojx2FhZ+e4tsIzdFKzss=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: 620a61115277f091df61c4abf7cecc3e_bd89c477e71711f184bd52540072b1e8
+    ReservedCode2: +bGBqyCbFvHXd9scXU0TZvpKfA1oAY1Z+nOesIIYybbQc7Az3zRUJ1P877+Ex1WXyeFOrSbAIO0nX7NVigOwOJZazO0yvTMjsVKsYUnqLQwrheRPzKHPubIA8mVwWH/Mzdr5ixLh12TGoQ2+MM7X0+bw6EqYC9fFdiN/f12ojx2FhZ+e4tsIzdFKzss=
+---
+
 # 更新日志
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [2.1.0] - 2026-12-17
+
+### 新增
+- 开机自启强制断开：启动项改为 `"<exe>" --autostart`，开机启动时直接把系统代理置为断开，不再沿用关机前状态；旧版不带参数的启动项在首次运行时会自动补齐参数。
+- 代理状态双重校验：写入后既读回注册表 `ProxyEnable` / `ProxyServer`，也向 WinINet 查询 `INTERNET_OPTION_PROXY` 的实际访问类型（3=走代理，1=直连），确认真实生效。
+- 局域网绕过保护：每次写代理前自动补齐 `ProxyOverride`——`localhost;127.*;10.*;172.16.*~172.31.*;192.168.*;<local>`，对应系统「本地地址不使用代理服务器」开关，并保留用户已有自定义项。
+- 状态行与托盘提示改为可感知异常：显示「未生效」「待系统生效」「局域网绕过缺失」；开关失败时弹出气泡告警。
+
+### 变更
+- `Proxy.Set(bool)` 返回 bool（是否确认生效），`Proxy.Verify` 增加绕过表校验，新增 `Proxy.ForceOff`、`Proxy.EffectiveOn`、`AutoStart.Normalize`。
 
 ## [2.0.0] - 2026-11-23
 
@@ -25,3 +47,4 @@
 - 多线路保存与切换（`routes.txt` / `current.txt`）。
 - 开机自启（`HKCU\...\Run`）。
 - 单实例互斥体 `ProxyTray_v2_single_instance`。
+*（内容由AI生成，仅供参考）*

@@ -132,6 +132,57 @@ namespace ProxyTray
         private const int INTERNET_OPTION_SETTINGS_CHANGED = 39;
         private const int INTERNET_OPTION_REFRESH = 37;
 
+        [DllImport("wininet.dll", SetLastError = true, CharSet = CharSet.Auto)]
+        private static extern bool InternetQueryOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, ref int lpdwBufferLength);
+
+        private const int INTERNET_OPTION_PROXY = 38;
+        private const int INTERNET_OPEN_TYPE_PROXY = 3;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct INTERNET_PROXY_INFO
+        {
+            public int dwAccessType;
+            public IntPtr lpszProxy;
+            public IntPtr lpszProxyBypass;
+        }
+
+        // 向 WinINet 查询系统当前实际生效的代理配置（区别于注册表原始值），用于二次确认是否真的生效
+        public static bool QueryEffective(bool wantOn, out string detail)
+        {
+            detail = "";
+            IntPtr buf = IntPtr.Zero;
+            try
+            {
+                // WinINet 首次查询会以 ERROR_INSUFFICIENT_BUFFER 回传所需长度，故先探测再取实际值
+                int size = Marshal.SizeOf(typeof(INTERNET_PROXY_INFO));
+                int need = 0;
+                InternetQueryOption(IntPtr.Zero, INTERNET_OPTION_PROXY, IntPtr.Zero, ref need);
+                if (need < size) need = size;
+                size = need + 256;
+                buf = Marshal.AllocHGlobal(size);
+                for (int i = 0; i < size; i++) Marshal.WriteByte(buf, i, 0);
+                int len = size;
+                if (!InternetQueryOption(IntPtr.Zero, INTERNET_OPTION_PROXY, buf, ref len))
+                {
+                    detail = "query failed, win32err=" + Marshal.GetLastWin32Error();
+                    return false;
+                }
+                INTERNET_PROXY_INFO info = (INTERNET_PROXY_INFO)Marshal.PtrToStructure(buf, typeof(INTERNET_PROXY_INFO));
+                string curProxy = info.lpszProxy == IntPtr.Zero ? "" : Marshal.PtrToStringAnsi(info.lpszProxy);
+                detail = "accessType=" + info.dwAccessType + " proxy=" + curProxy;
+                // 以系统实际访问类型判断：3=走代理，1=直连
+                bool usingProxy = (info.dwAccessType == INTERNET_OPEN_TYPE_PROXY);
+                return wantOn ? usingProxy : !usingProxy;
+            }
+            catch (Exception ex) { detail = "exception " + ex.Message; return false; }
+            finally { if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf); }
+        }
+
+        public static bool EffectiveOn
+        {
+            get { string d; return QueryEffective(true, out d); }
+        }
+
         public static bool Enabled
         {
             get
@@ -176,25 +227,155 @@ namespace ProxyTray
             }
         }
 
-        public static void Set(bool on)
+        // 必须绕过代理的地址：本机、局域网私有网段，以及 <local>（对应系统「本地地址不使用代理服务器」勾选项）
+        public static readonly string[] BypassRequired = new string[]
         {
-            try
-            {
-                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RegPath, true))
-                {
-                    if (k == null) return;
-                    if (on) k.SetValue("ProxyServer", Config.CurAddress, RegistryValueKind.String);
-                    k.SetValue("ProxyEnable", on ? 1 : 0, RegistryValueKind.DWord);
-                }
-            }
-            catch { return; }
+            "localhost",
+            "127.*",
+            "10.*",
+            "172.16.*",
+            "172.17.*",
+            "172.18.*",
+            "172.19.*",
+            "172.20.*",
+            "172.21.*",
+            "172.22.*",
+            "172.23.*",
+            "172.24.*",
+            "172.25.*",
+            "172.26.*",
+            "172.27.*",
+            "172.28.*",
+            "172.29.*",
+            "172.30.*",
+            "172.31.*",
+            "192.168.*",
+            "<local>"
+        };
 
+        public static string Override
+        {
+            get
+            {
+                try
+                {
+                    using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RegPath, false))
+                    {
+                        if (k == null) return "";
+                        object v = k.GetValue("ProxyOverride", "");
+                        return v == null ? "" : v.ToString();
+                    }
+                }
+                catch { return ""; }
+            }
+        }
+
+        private static bool HasItem(List<string> list, string item)
+        {
+            foreach (string s in list)
+            {
+                if (string.Equals(s, item, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        private static List<string> SplitOverride()
+        {
+            List<string> items = new List<string>();
+            foreach (string s in Override.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string t = s.Trim();
+                if (t.Length > 0 && !HasItem(items, t)) items.Add(t);
+            }
+            return items;
+        }
+
+        public static bool HasBypass
+        {
+            get
+            {
+                List<string> items = SplitOverride();
+                foreach (string need in BypassRequired)
+                {
+                    if (!HasItem(items, need)) return false;
+                }
+                return true;
+            }
+        }
+
+        // 合并用户已有的自定义绕过项与必备项，返回需要写回注册表的字符串
+        public static string EnsureBypass()
+        {
+            List<string> items = SplitOverride();
+            foreach (string need in BypassRequired)
+            {
+                if (!HasItem(items, need)) items.Add(need);
+            }
+            return string.Join(";", items.ToArray());
+        }
+
+        public static void Notify()
+        {
             try
             {
                 InternetSetOption(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
                 InternetSetOption(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
             }
             catch { }
+        }
+
+        // 读回注册表确认系统实际状态：开启还需地址一致，关闭需确认已断开，两者都要求绕过表齐全
+        public static bool Verify(bool on)
+        {
+            try
+            {
+                if (!HasBypass) return false;
+                if (!on) return !Enabled;
+                return Enabled && string.Equals(Server.Trim(), Config.CurAddress.Trim(), StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        public static string EffectiveDetail()
+        {
+            string d;
+            QueryEffective(IsOn, out d);
+            return d;
+        }
+
+        // 写入代理状态：先补齐绕过表，再写开关，最后读回校验；返回 true 表示已确认生效
+        public static bool Set(bool on)
+        {
+            try
+            {
+                string bypass = EnsureBypass();
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RegPath, true))
+                {
+                    if (k == null) return false;
+                    if (on) k.SetValue("ProxyServer", Config.CurAddress, RegistryValueKind.String);
+                    k.SetValue("ProxyOverride", bypass, RegistryValueKind.String);
+                    k.SetValue("ProxyEnable", on ? 1 : 0, RegistryValueKind.DWord);
+                }
+                Notify();
+                return Verify(on);
+            }
+            catch { return false; }
+        }
+
+        // 强制断开：开机自启场景专用，确保不会沿用关机前的开启状态
+        public static bool ForceOff()
+        {
+            Set(false);
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RegPath, true))
+                {
+                    if (k != null) k.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                }
+                Notify();
+            }
+            catch { }
+            return !Enabled;
         }
     }
 
@@ -216,6 +397,8 @@ namespace ProxyTray
             catch { return false; }
         }
 
+        public const string StartArg = "--autostart";
+
         public static void Set(bool on)
         {
             try
@@ -223,8 +406,28 @@ namespace ProxyTray
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, true))
                 {
                     if (k == null) return;
-                    if (on) k.SetValue(ValueName, "\"" + Application.ExecutablePath + "\"", RegistryValueKind.String);
+                    if (on) k.SetValue(ValueName, "\"" + Application.ExecutablePath + "\" " + StartArg, RegistryValueKind.String);
                     else k.DeleteValue(ValueName, false);
+                }
+            }
+            catch { }
+        }
+
+        // 旧版本写入的启动项不带参数，统一改写为带 --autostart，保证开机时可识别启动来源
+        public static void Normalize()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                {
+                    if (k == null) return;
+                    object v = k.GetValue(ValueName);
+                    if (v == null) return;
+                    string s = v.ToString();
+                    if (s.IndexOf(StartArg, StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        k.SetValue(ValueName, "\"" + Application.ExecutablePath + "\" " + StartArg, RegistryValueKind.String);
+                    }
                 }
             }
             catch { }
@@ -912,13 +1115,20 @@ namespace ProxyTray
         {
             bool on = Proxy.IsOn;
             bool auto = AutoStart.IsOn();
+            bool verified = Proxy.Verify(on);
+            bool bypass = Proxy.HasBypass;
 
             try { icon.Icon = on ? iconOn : iconOff; } catch { }
 
             string name = Config.Cur.DisplayName;
             if (name.Length == 0) name = Config.CurAddress;
 
-            miStatus.Text = on ? ("已开启  ·  " + name) : ("已关闭  ·  " + name);
+            string suffix = "";
+            if (!verified) suffix = suffix + "  ·  未生效";
+            else if (on && !Proxy.EffectiveOn) suffix = suffix + "  ·  待系统生效";
+            if (!bypass) suffix = suffix + "  ·  局域网绕过缺失";
+
+            miStatus.Text = (on ? "已开启  ·  " : "已关闭  ·  ") + name + suffix;
             miStatus.Image = Icons.Dot(on ? Icons.Green : Icons.Red);
             miStatus.ImageScaling = ToolStripItemImageScaling.None;
             miStatus.Padding = new Padding(0, 4, 0, 4);
@@ -930,6 +1140,8 @@ namespace ProxyTray
             miAuto.Image = Icons.CheckBox(auto);
 
             string tip = on ? "代理开关：已开启" : "代理开关：已关闭";
+            if (on && !verified) tip = "代理开关：开启未生效";
+            if (!bypass) tip = tip + "（局域网绕过缺失）";
             if (tip.Length > 63) tip = tip.Substring(0, 63);
             try { icon.Text = tip; } catch { }
         }
@@ -946,8 +1158,15 @@ namespace ProxyTray
 
         private void ToggleProxy()
         {
-            Proxy.Set(!Proxy.IsOn);
+            bool target = !Proxy.IsOn;
+            bool ok = Proxy.Set(target);
             RefreshState();
+            if (!ok)
+            {
+                icon.ShowBalloonTip(4000, "代理开关",
+                    target ? "开启未生效，请检查注册表权限或安全软件拦截。" : "关闭未生效，请检查注册表权限或安全软件拦截。",
+                    ToolTipIcon.Warning);
+            }
         }
 
         private void SwitchRoute(int idx)
@@ -986,11 +1205,30 @@ namespace ProxyTray
     public static class Program
     {
         [STAThread]
-        public static void Main()
+        public static void Main(string[] args)
         {
             bool created = false;
             Mutex mtx = new Mutex(true, "ProxyTray_v2_single_instance", out created);
             if (!created) return;
+
+            bool autoRun = false;
+            foreach (string a in Environment.GetCommandLineArgs())
+            {
+                if (string.Equals(a, AutoStart.StartArg, StringComparison.OrdinalIgnoreCase)) { autoRun = true; break; }
+            }
+
+            AutoStart.Normalize();
+
+            if (autoRun)
+            {
+                // 开机自启：代理默认断开，不沿用关机前的状态
+                Proxy.ForceOff();
+            }
+            else
+            {
+                // 手动启动：保持当前状态，同时补齐局域网绕过项并刷新系统
+                Proxy.Set(Proxy.IsOn);
+            }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
